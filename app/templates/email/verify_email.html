@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Welcome to {{ app_name }}</title>
+  </head>
+  <!--
+    Email HTML is old-fashioned on purpose: many email apps ignore <style>
+    blocks and modern CSS, so styles are written inline on each element.
+  -->
+  <body style="margin:0; padding:24px; background:#f4f4f5; font-family:Arial, Helvetica, sans-serif; color:#18181b;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+      <tr>
+        <td align="center">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0"
+                 style="max-width:520px; background:#ffffff; border-radius:8px; padding:32px;">
+            <tr>
+              <td>
+                <h1 style="margin:0 0 16px; font-size:22px;">Welcome to {{ app_name }}, {{ username }}!</h1>
+                <p style="margin:0 0 16px; font-size:16px; line-height:1.5;">
+                  We're glad you're here. Please confirm your email address to finish setting up your account.
+                </p>
+                <p style="margin:24px 0;">
+                  <a href="{{ link }}"
+                     style="display:inline-block; background:#2563eb; color:#ffffff; text-decoration:none;
+                            padding:12px 20px; border-radius:6px; font-size:16px; font-weight:bold;">
+                    Confirm my email
+                  </a>
+                </p>
+                <p style="margin:0 0 8px; font-size:14px; line-height:1.5; color:#52525b;">
+                  Button not working? Copy this link into your browser:
+                </p>
+                <p style="margin:0 0 24px; font-size:13px; word-break:break-all;">
+                  <a href="{{ link }}" style="color:#2563eb;">{{ link }}</a>
+                </p>
+                <p style="margin:0; font-size:13px; line-height:1.5; color:#71717a;">
+                  The link works for {{ expire_hours }} hours. If you didn't create an account, you can ignore this email.
+                </p>
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>

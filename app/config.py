@@ -1,0 +1,49 @@
+"""App settings, read from environment variables or a .env file.
+
+Keeping config here (instead of hard-coding it around the app) means you can
+change the database or, later, the JWT secret without touching the code.
+"""
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+# URL prefix of the current API version. Used where code builds full URLs,
+# such as the link in the verification email. (Not a setting: changing it
+# would break every client, so it's a code change, not a .env change.)
+API_V1_PATH = "/api/v1"
+
+
+class Settings(BaseSettings):
+    # Default values are used when the variable isn't set in .env.
+    app_name: str = "My Blog"
+    database_url: str = "sqlite:///./blog.db"
+
+    # Login tokens (JWT). secret_key has NO default on purpose: the app
+    # refuses to start without one, so you can't accidentally ship "change-me".
+    secret_key: str
+    algorithm: str = "HS256"
+    access_token_expire_minutes: int = 30
+    # How long a refresh token works. The user stays logged in this long
+    # without typing their password, as long as the app keeps refreshing.
+    refresh_token_expire_days: int = 30
+
+    # Where this API is reachable. Used to build links inside emails.
+    app_base_url: str = "http://127.0.0.1:8000"
+
+    # ----- Email -----
+    # False: emails are only printed to the server log (handy in development).
+    # True:  emails are really sent through the SMTP server below.
+    emails_enabled: bool = False
+    email_from: str = "My Blog <no-reply@example.com>"
+    smtp_host: str = "localhost"
+    smtp_port: int = 1025  # Mailpit's port. Real providers use 587.
+    smtp_user: str | None = None
+    smtp_password: str | None = None
+    smtp_starttls: bool = False  # encrypt the connection; True for real providers
+    email_verification_expire_hours: int = 24
+
+    model_config = SettingsConfigDict(env_file=".env")
+
+
+# One shared settings object, imported wherever it's needed.
+settings = Settings()

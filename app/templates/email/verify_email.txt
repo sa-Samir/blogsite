@@ -1,0 +1,14 @@
+Hi {{ username }},
+
+Welcome to {{ app_name }}! We're glad you're here.
+
+Please confirm your email address by opening this link:
+
+{{ link }}
+
+The link works for {{ expire_hours }} hours. If it has expired, log in and
+request a new one.
+
+If you didn't create an account, you can ignore this email.
+
+- The {{ app_name }} team
