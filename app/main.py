@@ -38,6 +38,16 @@ from app.schemas import Envelope  # noqa: E402
 # schema now (see alembic/ and the README).
 app = FastAPI(title=settings.app_name, responses=ERROR_RESPONSES_DOC)
 
+import os
+from fastapi.middleware.cors import CORSMiddleware
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()],
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
+)
+
 # Every error, from any endpoint, comes out as {"message", "error"}.
 # (Successes are {"message", "data"}: see ok() in app/responses.py.)
 register_error_handlers(app)
