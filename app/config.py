@@ -30,6 +30,27 @@ class Settings(BaseSettings):
     # Where this API is reachable. Used to build links inside emails.
     app_base_url: str = "http://127.0.0.1:8000"
 
+    # Websites (frontends) allowed to call this API from a browser, comma-
+    # separated, e.g. "https://blogsite-fe.onrender.com,http://localhost:5173".
+    # Each must be an ORIGIN: scheme + host (+ port), no path, no trailing "/".
+    cors_origins: str = ""
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        """CORS_ORIGINS as a clean list.
+
+        Forgives the two most common mistakes, which otherwise make CORS fail
+        silently: a trailing slash ("https://x.com/") and quotes typed into a
+        hosting dashboard ('"https://x.com"'). Browsers send the origin with
+        neither, and the match must be exact.
+        """
+        origins = []
+        for origin in self.cors_origins.split(","):
+            origin = origin.strip().strip("\"'").rstrip("/")
+            if origin:
+                origins.append(origin)
+        return origins
+
     # ----- Email -----
     # False: emails are only printed to the server log (handy in development).
     # True:  emails are really sent through the SMTP server below.

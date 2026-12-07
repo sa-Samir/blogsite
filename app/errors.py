@@ -88,12 +88,28 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONR
     return error_response(status.HTTP_500_INTERNAL_SERVER_ERROR, "Something went wrong on our side")
 
 
+async def catch_unhandled_exceptions(request: Request, call_next):
+    """Turn crashes into our 500 JSON *inside* the middleware stack.
+
+    Why not just app.add_exception_handler(Exception, ...)? Starlette runs
+    that handler in its outermost layer, OUTSIDE the CORS middleware. The
+    500 response then has no CORS headers, so the browser hides it and
+    reports a "CORS error" instead, which sends you debugging the wrong
+    thing. Catching the error here means CORS still adds its headers.
+    (main.py must add CORSMiddleware AFTER this, so CORS wraps it.)
+    """
+    try:
+        return await call_next(request)
+    except Exception as exc:
+        return await unhandled_exception_handler(request, exc)
+
+
 def register_error_handlers(app: FastAPI) -> None:
     # Starlette's HTTPException (not FastAPI's subclass), so the built-in
     # 404/405 responses for unknown routes are caught too.
     app.add_exception_handler(StarletteHTTPException, http_exception_handler)
     app.add_exception_handler(RequestValidationError, validation_exception_handler)
-    app.add_exception_handler(Exception, unhandled_exception_handler)
+    app.middleware("http")(catch_unhandled_exceptions)
 
 
 # Tells /docs what errors look like (otherwise it shows FastAPI's default

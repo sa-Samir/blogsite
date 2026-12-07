@@ -5,6 +5,8 @@ import os
 # Tests must not depend on your real .env, so give them their own secret.
 # This has to happen BEFORE app modules are imported (they read settings).
 os.environ["SECRET_KEY"] = "test-secret-key-that-is-at-least-32-bytes-long"
+# A fixed frontend origin for the CORS tests (not whatever your .env says).
+os.environ["CORS_ORIGINS"] = "https://frontend.example.com"
 
 import pytest
 from fastapi.testclient import TestClient

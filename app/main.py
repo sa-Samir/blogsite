@@ -26,7 +26,10 @@ if __name__ == "__main__" and not __package__:
         "    python -m app.main"
     )
 
+import logging  # noqa: E402
+
 from fastapi import FastAPI  # noqa: E402
+from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 
 from app.api import api_router  # noqa: E402
 from app.config import settings  # noqa: E402
@@ -38,19 +41,26 @@ from app.schemas import Envelope  # noqa: E402
 # schema now (see alembic/ and the README).
 app = FastAPI(title=settings.app_name, responses=ERROR_RESPONSES_DOC)
 
-import os
-from fastapi.middleware.cors import CORSMiddleware
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()],
-    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type"],
-)
-
 # Every error, from any endpoint, comes out as {"message", "error"}.
 # (Successes are {"message", "data"}: see ok() in app/responses.py.)
 register_error_handlers(app)
+
+# CORS: lets the frontends listed in CORS_ORIGINS call this API from a
+# browser. ORDER MATTERS: middleware added LAST runs FIRST (outermost), so
+# adding this after register_error_handlers() means even 500 errors get
+# CORS headers, and the browser shows the real error, not "CORS error".
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origin_list,
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
+)
+# Printed at startup so you can check the value in your host's logs.
+_log = logging.getLogger("uvicorn.error")
+if settings.cors_origin_list:
+    _log.info("CORS allowed origins: %s", settings.cors_origin_list)
+else:
+    _log.warning("CORS_ORIGINS is empty: no website can call this API from a browser.")
 
 # Every endpoint lives under /api/<version>/..., e.g. /api/v1/posts.
 # See app/api/__init__.py for how versions work.
