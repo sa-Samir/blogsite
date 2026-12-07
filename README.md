@@ -61,6 +61,30 @@ Other useful commands: `alembic current` (which version the DB is on),
 needs a value for the existing rows: give it a `server_default`, or add the
 column as nullable, fill it in, then make it NOT NULL.
 
+## Deploying (Render)
+
+**Use PostgreSQL in production, not SQLite.** Render wipes a web service's
+disk on every deploy and restart, so a SQLite file (and all its data)
+disappears each time. A Render PostgreSQL database lives separately and keeps
+its data.
+
+1. In Render: **New → PostgreSQL**. Create it in the same region as the web service.
+2. Copy its **Internal Database URL**.
+3. In the web service → **Environment**, set:
+   - `DATABASE_URL`: the URL from step 2 (`postgresql://...` is fine; the app
+     switches it to the psycopg driver automatically)
+   - `SECRET_KEY`: a new random value
+   - `APP_BASE_URL`: the service's URL, e.g. `https://your-api.onrender.com`
+   - `CORS_ORIGINS`: your frontend's URL(s), comma-separated, no trailing slash
+4. **Start Command:**
+   ```bash
+   alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT
+   ```
+   `alembic upgrade head` only applies migrations the database hasn't had
+   yet. It's safe to run on every start and never deletes data.
+
+Locally you can keep using SQLite: just leave `DATABASE_URL` as it is in `.env`.
+
 ## API overview
 
 All endpoints live under **`/api/v1`** (e.g. `POST /api/v1/auth/login`).

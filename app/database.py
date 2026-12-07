@@ -11,7 +11,10 @@ from app.config import settings
 # request on a different thread than the one that opened the connection.
 connect_args = {"check_same_thread": False} if settings.database_url.startswith("sqlite") else {}
 
-engine = create_engine(settings.database_url, connect_args=connect_args)
+# pool_pre_ping: check a pooled connection still works before using it.
+# Hosted databases close connections that sit idle; without this, the first
+# request after a quiet spell would fail with a "connection closed" error.
+engine = create_engine(settings.database_url, connect_args=connect_args, pool_pre_ping=True)
 
 
 @event.listens_for(Engine, "connect")

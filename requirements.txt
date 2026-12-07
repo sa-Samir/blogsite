@@ -5,3 +5,4 @@ pytest
 pwdlib[argon2]
 pyjwt
 alembic
+psycopg[binary]
