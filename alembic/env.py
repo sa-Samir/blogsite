@@ -67,6 +67,9 @@ def run_migrations_online() -> None:
         _configure_and_run(connection)
         return
 
+    # Shows up in the deploy logs, so you can see WHICH database is migrated.
+    # hide_password keeps the password out of the logs.
+    print(f"Running migrations on: {engine.url.render_as_string(hide_password=True)}")
     with engine.connect() as connection:
         _configure_and_run(connection)
 

@@ -4,6 +4,8 @@ Keeping config here (instead of hard-coding it around the app) means you can
 change the database or, later, the JWT secret without touching the code.
 """
 
+import os
+
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -32,9 +34,22 @@ class Settings(BaseSettings):
         psycopg2" (which we don't install) and doesn't know "postgres://" at
         all. "postgresql+psycopg://" names the driver in requirements.txt.
         """
+        # Forgive stray spaces/quotes from copy-pasting into a dashboard.
+        url = url.strip().strip("\"'").strip()
         for prefix in ("postgres://", "postgresql://"):
             if url.startswith(prefix):
-                return "postgresql+psycopg://" + url.removeprefix(prefix)
+                url = "postgresql+psycopg://" + url.removeprefix(prefix)
+                break
+
+        # Render sets RENDER=true on its servers. SQLite there would lose all
+        # data on every deploy, so stop with a clear message instead.
+        if url.startswith("sqlite") and os.environ.get("RENDER"):
+            raise ValueError(
+                "DATABASE_URL is not set to a PostgreSQL database on Render. "
+                "In the Render dashboard open your web service -> Environment and "
+                "set DATABASE_URL to your Render PostgreSQL 'Internal Database URL' "
+                "(it starts with postgresql://)."
+            )
         return url
 
     # Login tokens (JWT). secret_key has NO default on purpose: the app
