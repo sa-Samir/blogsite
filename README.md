@@ -101,8 +101,14 @@ relative to `/api/v1`.
 | GET | `/auth/verify-email?token=` | — | The link in the verification email |
 | POST | `/auth/resend-verification` | ✅ | Email a new verification link |
 | GET | `/users/me` | ✅ | The logged-in user (includes `is_verified`) |
+| PATCH | `/users/me` | ✅ | Edit your profile: `display_name`, `bio`, `avatar_url` |
 | GET | `/users/me/posts` | ✅ | Your posts, including drafts (paginated) |
-| GET | `/posts` | — | Published posts, newest first. `?skip=&limit=&author=` |
+| GET | `/users/me/bookmarks` | ✅ | Posts you bookmarked, newest saved first (paginated) |
+| GET | `/users/{username}` | — | Public profile, with `post_count` (no email) |
+| GET | `/posts` | optional | Published posts. `?skip=&limit=&author=&tag=&q=&sort=` |
+| GET | `/tags` | — | Tags on published posts, most used first. `?limit=` |
+| PUT / DELETE | `/posts/{id}/like` | ✅ | Like / unlike → `{liked, like_count}` |
+| PUT / DELETE | `/posts/{id}/bookmark` | ✅ | Bookmark / remove → `{bookmarked}` |
 | GET | `/posts/{slug}` | optional | Drafts return 404 unless you're the author |
 | POST | `/posts` | ✅ | You become the author; slug is generated from the title |
 | PATCH | `/posts/{id}` | ✅ author | Send only the fields to change |
@@ -157,6 +163,27 @@ reshape it.
 **Slugs:** generated from the title (`"Hello, World!"` → `hello-world`,
 duplicates become `hello-world-2`). Renaming a *draft* updates its slug;
 once *published*, the slug never changes, so shared links keep working.
+
+**Posts are Markdown.** `content` is stored and returned exactly as written.
+The frontend renders it, with a sanitising renderer. Each post also has
+`excerpt` (plain text, about 200 chars) and `reading_time_minutes` for post cards
+(`app/markdown_text.py`).
+
+**Profiles:** `display_name`, `bio` and `avatar_url` (a link to an image hosted
+elsewhere, until uploads exist). Authors on posts include `display_name` and
+`avatar_url`. Emails are never public. The usernames `me`, `admin` and `api` are reserved.
+
+**Tags, search, sorting** (`GET /posts`, all combinable):
+- `tag=python`: tags are lowercase-with-hyphens; `"#Web Dev"` becomes `web-dev`.
+  At most 5 per post. `PATCH` with `tags` replaces them all.
+- `q=fastapi tips`: every word must appear in the title, content or a tag
+  (case-insensitive; works on SQLite and Postgres).
+- `sort=newest` (default) | `oldest` | `popular` (likes) | `discussed` (comments).
+
+**Likes and bookmarks:** `PUT` to add, `DELETE` to remove. Both are idempotent:
+repeating one just returns the current state. Posts carry `like_count`,
+plus `liked_by_me` and `bookmarked_by_me`, which are only ever true when you
+send a token. Bookmarks are private.
 
 **Comments:**
 - **Where:** only on published posts. Drafts and missing posts give 404.
@@ -235,18 +262,21 @@ app/
   main.py         app setup, routers
   config.py       settings from .env
   database.py     engine, sessions, Base (with constraint naming rules)
-  models.py       User, Post tables
+  models.py       User, Post, Comment, Tag, PostLike, Bookmark tables
   schemas.py      request/response shapes (Pydantic)
   security.py     password hashing, JWT access tokens, get_current_user
   refresh_tokens.py  issue / rotate / revoke refresh tokens
   slugs.py        title -> unique slug
+  markdown_text.py  Markdown -> plain-text excerpt, reading time
+  post_flags.py   liked_by_me / bookmarked_by_me for the current user
   pagination.py   skip/limit + total count
   responses.py    ok(): the {"message", "data"} shape for successes
   errors.py       the {"message", "error"} shape for every error response
   mailer.py       build + send emails (SMTP, or log when disabled)
   templates/email/  email templates (.html + .txt)
   api/            all endpoints, by version (GET /api lists versions)
-    v1/           auth.py, users.py, posts.py  -> served at /api/v1/...
+    v1/           auth, users, posts, comments, tags, reactions (likes &
+                  bookmarks)  -> served at /api/v1/...
 alembic/          migrations (versions/ holds one file per change)
 tests/
 ```

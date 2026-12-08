@@ -104,7 +104,7 @@ def test_is_verified_is_not_shown_on_public_author_info(client):
         json={"title": "t", "content": "c"},
         headers={"Authorization": f"Bearer {token}"},
     ).json()["data"]
-    assert set(post["author"]) == {"id", "username"}
+    assert set(post["author"]) == {"id", "username", "display_name", "avatar_url"}
 
 
 # ---------- login request format ----------

@@ -5,12 +5,17 @@ Keeping them separate lets you hide fields (like a password hash later) and
 validate input before it ever reaches the database.
 """
 
+import re
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, HttpUrl, field_validator, model_validator
 
 # ---------- Users ----------
+
+
+# Usernames nobody may register: "me" would clash with /users/me.
+RESERVED_USERNAMES = {"me", "admin", "api"}
 
 
 class UserCreate(BaseModel):
@@ -20,6 +25,15 @@ class UserCreate(BaseModel):
     username: str = Field(min_length=3, max_length=50, pattern=r"^[A-Za-z0-9_]+$")
     email: EmailStr  # Pydantic checks it looks like a real email address
     password: str = Field(min_length=8, max_length=128)
+
+    @field_validator("username")
+    @classmethod
+    def not_reserved(cls, username: str) -> str:
+        # /users/me is "the logged-in user", so a user called "me" could never
+        # be reached at /users/{username}.
+        if username.lower() in RESERVED_USERNAMES:
+            raise ValueError("This username is reserved")
+        return username
 
 
 class LoginRequest(BaseModel):
@@ -43,6 +57,32 @@ class UserRead(BaseModel):
     email: EmailStr
     is_verified: bool  # has the user confirmed their email address?
     created_at: datetime
+    display_name: str | None
+    bio: str | None
+    avatar_url: str | None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class ProfileUpdate(BaseModel):
+    """Body for PATCH /users/me. Send only the fields to change; send null
+    to clear one."""
+
+    display_name: str | None = Field(default=None, min_length=1, max_length=50)
+    bio: str | None = Field(default=None, max_length=500)
+    avatar_url: HttpUrl | None = Field(default=None, max_length=500)
+
+
+class ProfileRead(BaseModel):
+    """`data` of GET /users/{username}: the PUBLIC profile (no email)."""
+
+    id: uuid.UUID
+    username: str
+    display_name: str | None
+    bio: str | None
+    avatar_url: str | None
+    created_at: datetime
+    post_count: int = 0  # published posts only
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -56,6 +96,8 @@ class AuthorRead(BaseModel):
 
     id: uuid.UUID
     username: str
+    display_name: str | None = None
+    avatar_url: str | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -77,6 +119,27 @@ class RefreshRequest(BaseModel):
 
 # ---------- Posts ----------
 
+MAX_TAGS_PER_POST = 5
+
+
+def normalize_tag(raw: str) -> str:
+    """"#Machine Learning " -> "machine-learning". Raises ValueError if the
+    result isn't 1-30 letters/digits separated by single hyphens."""
+    name = re.sub(r"[\s_]+", "-", raw.strip().lstrip("#").lower())
+    name = re.sub(r"-{2,}", "-", name).strip("-")
+    if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name) or len(name) > 30:
+        raise ValueError(f"Invalid tag {raw!r}: use 1-30 letters, digits or hyphens")
+    return name
+
+
+def normalize_tags(tags: list[str] | None) -> list[str] | None:
+    if tags is None:
+        return None
+    names = list(dict.fromkeys(normalize_tag(t) for t in tags))  # dedupe, keep order
+    if len(names) > MAX_TAGS_PER_POST:
+        raise ValueError(f"At most {MAX_TAGS_PER_POST} tags per post")
+    return names
+
 
 class PostBase(BaseModel):
     title: str = Field(min_length=1, max_length=200)
@@ -91,6 +154,10 @@ class PostCreate(PostBase):
     the client send an author_id would let anyone post as someone else.
     """
 
+    tags: list[str] = Field(default=[], examples=[["python", "web-dev"]])
+
+    _normalize_tags = field_validator("tags")(normalize_tags)
+
 
 class PostUpdate(BaseModel):
     """Body for PATCH /posts/{id}. Every field is optional: send only what changes."""
@@ -98,6 +165,9 @@ class PostUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=200)
     content: str | None = Field(default=None, min_length=1)
     is_published: bool | None = None
+    tags: list[str] | None = None  # replaces ALL the post's tags; [] removes them
+
+    _normalize_tags = field_validator("tags")(normalize_tags)
 
 
 class PostRead(PostBase):
@@ -108,10 +178,24 @@ class PostRead(PostBase):
     created_at: datetime
     updated_at: datetime
     author: AuthorRead  # nested object, e.g. {"id": 1, "username": "alice"}
+    excerpt: str  # start of the content as plain text (Markdown removed)
+    reading_time_minutes: int
+    tags: list[str]  # e.g. ["python", "web-dev"]
     comment_count: int = 0  # comments + replies, not counting deleted ones
+    like_count: int = 0
+    # Only ever true for the logged-in user's own likes/bookmarks; always
+    # false without a token.
+    liked_by_me: bool = False
+    bookmarked_by_me: bool = False
 
     # Lets Pydantic read values straight from a SQLAlchemy object.
     model_config = ConfigDict(from_attributes=True)
+
+    @field_validator("tags", mode="before")
+    @classmethod
+    def tag_names(cls, tags: list) -> list[str]:
+        # From the database these are Tag objects; the API shows just names.
+        return [getattr(t, "name", t) for t in tags]
 
 
 # ---------- Comments ----------
@@ -165,6 +249,26 @@ class CommentRead(BaseModel):
 
 
 # ---------- Pagination ----------
+
+
+class LikeState(BaseModel):
+    """`data` of PUT/DELETE /posts/{id}/like."""
+
+    liked: bool
+    like_count: int
+
+
+class BookmarkState(BaseModel):
+    """`data` of PUT/DELETE /posts/{id}/bookmark."""
+
+    bookmarked: bool
+
+
+class TagRead(BaseModel):
+    """An entry of GET /tags."""
+
+    name: str
+    post_count: int  # published posts with this tag
 
 
 class Page[T](BaseModel):

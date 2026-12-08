@@ -17,10 +17,11 @@ that, use created_at.
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import DateTime, ForeignKey, Index, String, Text, false, func, select
+from sqlalchemy import Column, DateTime, ForeignKey, Index, String, Table, Text, false, func, select
 from sqlalchemy.orm import Mapped, aliased, column_property, mapped_column, relationship
 
 from app.database import Base
+from app.markdown_text import excerpt, reading_time_minutes
 
 
 def as_utc(value: datetime) -> datetime:
@@ -64,6 +65,12 @@ class User(Base):
     is_verified: Mapped[bool] = mapped_column(default=False, server_default=false())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
+    # Public profile, all optional (NULL until the user fills them in).
+    display_name: Mapped[str | None] = mapped_column(String(50))  # e.g. "Alice Smith"
+    bio: Mapped[str | None] = mapped_column(String(500))
+    # A link to an image hosted elsewhere, until the API supports uploads.
+    avatar_url: Mapped[str | None] = mapped_column(String(500))
+
     # Lets you write user.posts in Python. Not a real column; SQLAlchemy
     # fills it in by looking up posts whose author_id == this user's id.
     # cascade: deleting a user also deletes their posts.
@@ -73,6 +80,27 @@ class User(Base):
     refresh_tokens: Mapped[list["RefreshToken"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
+
+
+# Which posts have which tags. A "many-to-many" link: a post has many tags
+# and a tag is on many posts, so neither table can hold the other's id.
+# Each row is one (post, tag) pair; deleting either side deletes the pair.
+post_tags = Table(
+    "post_tags",
+    Base.metadata,
+    Column("post_id", ForeignKey("posts.id", ondelete="CASCADE"), primary_key=True),
+    Column("tag_id", ForeignKey("tags.id", ondelete="CASCADE"), primary_key=True, index=True),
+)
+
+
+class Tag(Base):
+    """A topic like "python" or "travel". Names are lowercase-with-hyphens
+    (see schemas.normalize_tag), so "#Python" and "python" are one tag."""
+
+    __tablename__ = "tags"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    name: Mapped[str] = mapped_column(String(30), unique=True, index=True)
 
 
 class Post(Base):
@@ -95,6 +123,23 @@ class Post(Base):
     author_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
     # The Python-side shortcut: post.author gives the whole User object.
     author: Mapped[User] = relationship(back_populates="posts")
+    # lazy="selectin": whenever posts are loaded, their tags come along in ONE
+    # extra query for the whole batch (not one query per post).
+    tags: Mapped[list[Tag]] = relationship(secondary=post_tags, lazy="selectin", order_by=Tag.name)
+
+    # Per-viewer flags: NOT database columns. Endpoints set them for the
+    # logged-in user (see app/post_flags.py); for anyone else they stay False.
+    liked_by_me = False
+    bookmarked_by_me = False
+
+    # content is Markdown. These give plain-text extras for post cards.
+    @property
+    def excerpt(self) -> str:
+        return excerpt(self.content)
+
+    @property
+    def reading_time_minutes(self) -> int:
+        return reading_time_minutes(self.content)
 
 
 class RefreshToken(Base):
@@ -176,6 +221,39 @@ class Comment(Base):
         return self.edited_at is not None
 
 
+class PostLike(Base):
+    """One row = one user likes one post.
+
+    The primary key is the PAIR (user_id, post_id), so the database itself
+    makes sure a user can't like the same post twice.
+    """
+
+    __tablename__ = "post_likes"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    post_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("posts.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class Bookmark(Base):
+    """One row = one user saved one post to read later. Private to that user."""
+
+    __tablename__ = "bookmarks"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    post_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("posts.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    # Bookmarks are listed newest-saved first.
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
 # ---------- Counts, computed by the database ----------
 # column_property adds a read-only attribute that is calculated INSIDE the
 # SELECT that loads the row (a "correlated subquery"). Loading a page of 10
@@ -187,6 +265,14 @@ Post.comment_count = column_property(
     select(func.count(Comment.id))
     .where(Comment.post_id == Post.id, Comment.deleted_at.is_(None))
     .correlate_except(Comment)
+    .scalar_subquery()
+)
+
+# post.like_count
+Post.like_count = column_property(
+    select(func.count())
+    .where(PostLike.post_id == Post.id)
+    .correlate_except(PostLike)
     .scalar_subquery()
 )
 

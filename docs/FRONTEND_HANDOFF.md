@@ -1,7 +1,8 @@
 # Frontend handoff: React app for the Blog API
 
 Everything a React frontend needs to know about this backend, as of branch
-`feature/comment`: auth, posts, comments, CORS and PostgreSQL in production.
+`feature/profiles-tags-likes`: auth, posts (Markdown, tags, search, likes,
+bookmarks), author profiles, comments, CORS and PostgreSQL in production.
 
 The backend's own docs are the source of truth when in doubt:
 - Interactive docs: http://127.0.0.1:8000/docs
@@ -18,7 +19,7 @@ The backend lives in the repo root (`app/`, `alembic/`, `tests/`). From there:
 source .venv/bin/activate
 alembic upgrade head          # first time, and after new migrations
 fastapi dev app/main.py       # serves http://127.0.0.1:8000, reloads on save
-pytest                        # 146 tests, all passing at handoff
+pytest                        # 192 tests, all passing at handoff
 ```
 
 **Locally vs deployed:**
@@ -66,7 +67,7 @@ its `CORS_ORIGINS` setting** (comma-separated, e.g.
 `CORS_ORIGINS=http://localhost:5173,https://blogsite-fe.onrender.com`). What
 it allows:
 
-- **Methods:** `GET`, `POST`, `PATCH`, `DELETE`, `OPTIONS`
+- **Methods:** `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`
 - **Request headers:** `Authorization`, `Content-Type`
 - **No credentials (cookies).** Tokens go in the `Authorization` header, so
   don't set `credentials: "include"` on `fetch` (or `withCredentials` in axios);
@@ -149,9 +150,16 @@ throw an error object carrying `status`, `message`, `code` and `details`.
   which `new Date(str)` would read as local time. Handle both with one helper:
   append `"Z"` when there's no `Z` or `+hh:mm` offset, then format for the
   user's locale.
-- Text fields (post title/content, comment content) are **plain text**. Render them as text,
-  never with `dangerouslySetInnerHTML`. Preserve line breaks with CSS
-  (`white-space: pre-wrap`). If Markdown is wanted later, it must be sanitised.
+- **Post `content` is Markdown.** Render it with a Markdown renderer that
+  **does not allow raw HTML**, e.g. `react-markdown` (raw HTML is off by
+  default; don't add `rehype-raw`). Add `rehype-sanitize` as a second safety net, and
+  `remark-gfm` for tables and checklists. Use `excerpt` (plain text) on post
+  cards instead of rendering the whole post.
+- **Everything else is plain text:** post titles, comments, bios, display names.
+  Render as text, never with `dangerouslySetInnerHTML`; keep line breaks with
+  `white-space: pre-wrap`.
+- **`avatar_url`** is any `http(s)` link, or `null`. Show a fallback
+  (initials) when it's null or fails to load.
 
 ---
 
@@ -233,22 +241,71 @@ All paths below are relative to `/api/v1`. 🔒 = needs `Authorization: Bearer`.
 | GET | `/auth/verify-email?token=…` | — | — | `null` (message says verified / already verified). 400 if invalid/expired |
 | POST | `/auth/resend-verification` | 🔒 | — | `null` (202). 409 if already verified |
 
-### Users
+### Users and profiles
 
 | Method | Path | Auth | `data` |
 |---|---|---|---|
-| GET | `/users/me` | 🔒 | `UserRead` |
+| GET | `/users/me` | 🔒 | `UserRead` (private: includes email) |
+| PATCH | `/users/me` | 🔒 | Body: any of `{display_name, bio, avatar_url}`; `null` clears a field. Returns `UserRead` |
 | GET | `/users/me/posts?skip=&limit=` | 🔒 | `Page<PostRead>`: the user's posts **including drafts** |
+| GET | `/users/me/bookmarks?skip=&limit=` | 🔒 | `Page<PostRead>`: bookmarked posts, newest saved first |
+| GET | `/users/{username}` | — | `ProfileRead` (public: no email). 404 if unknown |
+
+A user's posts are `GET /posts?author={username}`.
 
 ### Posts
 
 | Method | Path | Auth | Notes |
 |---|---|---|---|
-| GET | `/posts?skip=&limit=&author=` | — | Published posts only, newest first. `author` = username filter. `Page<PostRead>` |
+| GET | `/posts?skip=&limit=&author=&tag=&q=&sort=` | optional | Published posts only. `Page<PostRead>`. See below for the filters |
 | GET | `/posts/{slug}` | optional | Published posts for everyone; drafts only for their author (others get 404) |
-| POST | `/posts` | 🔒 | `{title, content, is_published?}`, 201. Slug generated from title. Author = current user |
-| PATCH | `/posts/{post_id}` | 🔒 author | Send only changed fields. 403 if not the author |
+| POST | `/posts` | 🔒 | `{title, content, is_published?, tags?}`, 201. Slug generated from title. Author = current user |
+| PATCH | `/posts/{post_id}` | 🔒 author | Send only changed fields. `tags` **replaces** all tags (`[]` removes them). 403 if not the author |
 | DELETE | `/posts/{post_id}` | 🔒 author | 200, `data: null` |
+
+**Send the token on GET requests too, when logged in.** Lists and single posts
+then fill in `liked_by_me` / `bookmarked_by_me`; without a token they're
+always `false`.
+
+**Filters on `GET /posts`** (all optional, combinable):
+
+| Param | Meaning |
+|---|---|
+| `author` | Username |
+| `tag` | One tag, e.g. `python` (a leading `#` and capitals are ignored) |
+| `q` | Search, 2–100 chars. Every word must appear in the title, content or a tag (case-insensitive) |
+| `sort` | `newest` (default), `oldest`, `popular` (most likes), `discussed` (most comments) |
+
+Keep the filters in the page URL (`/?tag=python&sort=popular`) so results are
+shareable and the back button works. Debounce the search box (~300 ms).
+
+### Tags
+
+| Method | Path | Auth | Notes |
+|---|---|---|---|
+| GET | `/tags?limit=` | — | `TagRead[]` (a plain array, not a page): tags used on published posts, most used first. `limit` 1–100, default 20 |
+
+Tag rules: 1–30 chars, lowercase letters, digits, single hyphens. The server
+normalises input (`"#Web Dev"` → `"web-dev"`, duplicates removed), max 5 per
+post. Normalise in the tag input too, so users see what will be saved.
+
+### Likes and bookmarks
+
+| Method | Path | Auth | `data` |
+|---|---|---|---|
+| PUT | `/posts/{post_id}/like` | 🔒 | `{liked: true, like_count}` |
+| DELETE | `/posts/{post_id}/like` | 🔒 | `{liked: false, like_count}` |
+| PUT | `/posts/{post_id}/bookmark` | 🔒 | `{bookmarked: true}` |
+| DELETE | `/posts/{post_id}/bookmark` | 🔒 | `{bookmarked: false}` |
+
+- **Idempotent:** repeating a PUT or DELETE is harmless and returns the
+  current state, so double-clicks can't break the count.
+- **Optimistic UI:** flip the heart immediately, then replace the state with the
+  response (it has the real `like_count`). Roll back on error.
+- Liking or bookmarking needs a **published** post (404 otherwise). Removing
+  always works, even if the author has since unpublished the post.
+- Bookmarks are private. Unpublished posts drop out of `/users/me/bookmarks`.
+- Logged-out user clicks ❤️ or 🔖? Send them to login, then back.
 
 **Reading uses the slug; changing uses the id.** Slugs follow the title while
 a post is a draft and freeze once it's published, so after editing a draft's
@@ -292,13 +349,30 @@ type ApiError = {
   error: { code: string; details: { field: string | null; location: string | null; message: string }[] };
 };
 
-type UserRead = { id: string; username: string; email: string; is_verified: boolean; created_at: string };
-type AuthorRead = { id: string; username: string };          // public: no email
-type PostRead = {
-  id: string; slug: string; title: string; content: string; is_published: boolean;
-  created_at: string; updated_at: string; author: AuthorRead;
-  comment_count: number;   // comments + replies, excluding deleted
+type UserRead = {                                            // private: /users/me only
+  id: string; username: string; email: string; is_verified: boolean; created_at: string;
+  display_name: string | null; bio: string | null; avatar_url: string | null;
 };
+type ProfileRead = {                                         // public: no email
+  id: string; username: string; display_name: string | null; bio: string | null;
+  avatar_url: string | null; created_at: string; post_count: number; // published posts
+};
+type AuthorRead = { id: string; username: string; display_name: string | null; avatar_url: string | null };
+type PostRead = {
+  id: string; slug: string; title: string;
+  content: string;              // Markdown
+  excerpt: string;              // plain text, ~200 chars, for cards
+  reading_time_minutes: number;
+  is_published: boolean; created_at: string; updated_at: string; author: AuthorRead;
+  tags: string[];
+  comment_count: number;        // comments + replies, excluding deleted
+  like_count: number;
+  liked_by_me: boolean;         // false when no token is sent
+  bookmarked_by_me: boolean;
+};
+type TagRead = { name: string; post_count: number };
+type LikeState = { liked: boolean; like_count: number };
+type BookmarkState = { bookmarked: boolean };
 type CommentRead = {
   id: string; post_id: string;
   parent_id: string | null;      // null = top-level
@@ -318,12 +392,17 @@ These can also be generated from the spec instead of written by hand:
 
 | Field | Rule |
 |---|---|
-| username (register) | 3–50 chars, letters/digits/underscore only (`^[A-Za-z0-9_]+$`) |
+| username (register) | 3–50 chars, letters/digits/underscore only (`^[A-Za-z0-9_]+$`); not `me`, `admin` or `api` |
 | email | valid email; stored lowercase |
 | password (register) | 8–128 chars |
 | username / password (login) | non-empty |
 | post title | 1–200 chars |
-| post content | non-empty |
+| post content | non-empty (Markdown) |
+| post tags | max 5; each 1–30 chars of `a-z`, `0-9`, single `-` (server normalises) |
+| display_name | 1–50 chars, or `null` |
+| bio | max 500 chars, or `null` |
+| avatar_url | an `http(s)` URL, max 500 chars, or `null` |
+| search `q` | 2–100 chars |
 | comment content | 1–2000 chars |
 
 ---
@@ -332,14 +411,17 @@ These can also be generated from the spec instead of written by hand:
 
 | Route | Page | Data |
 |---|---|---|
-| `/` | Home: list of published posts, pagination, author filter | `GET /posts` |
-| `/posts/:slug` | Read a post | `GET /posts/{slug}` (send the token if logged in, so authors can preview drafts) |
-| `/u/:username` | Posts by one author | `GET /posts?author=` |
+| `/` | Home: post cards (excerpt, tags, reading time, ❤️ count, 💬 count), sort tabs, popular tags sidebar | `GET /posts?sort=`, `GET /tags` |
+| `/search?q=` | Search results (same cards) | `GET /posts?q=` |
+| `/tags/:name` | Posts with one tag | `GET /posts?tag=` |
+| `/posts/:slug` | Read a post: rendered Markdown, author card, like and bookmark buttons, comments | `GET /posts/{slug}` (send the token if logged in, for drafts and `liked_by_me`) |
+| `/u/:username` | Author profile: avatar, name, bio, post count, their posts | `GET /users/{username}`, `GET /posts?author=` |
+| `/bookmarks` 🔒 | Saved posts | `GET /users/me/bookmarks` |
 | `/login`, `/register` | Auth forms with field-level errors from `details` | `/auth/login`, `/auth/register` |
 | `/verify-email?token=` | Calls the verify endpoint and shows the result | `GET /auth/verify-email` |
 | `/dashboard` 🔒 | My posts incl. drafts; edit/delete/publish | `GET /users/me/posts` |
-| `/new`, `/posts/:id/edit` 🔒 | Post editor (title, content, published toggle) | `POST /posts`, `PATCH /posts/{id}` |
-| `/settings` 🔒 | Account info, resend verification, log out everywhere | `/users/me`, `/auth/resend-verification`, `/auth/logout-all` |
+| `/new`, `/posts/:id/edit` 🔒 | Post editor: title, Markdown content with a preview tab, tag input, published toggle | `POST /posts`, `PATCH /posts/{id}` |
+| `/settings` 🔒 | Edit profile (name, bio, avatar URL), account info, resend verification, log out everywhere | `PATCH /users/me`, `/auth/resend-verification`, `/auth/logout-all` |
 
 Global UI: header with login state; "verify your email" banner when
 `is_verified` is false; protected routes redirect to `/login` and return after login.
@@ -356,7 +438,9 @@ email link at the frontend instead (the link is built in `app/mailer.py` from
 ## 6. Known gaps / coming soon
 
 - Unverified users can do everything verified users can, **except comment**.
-- Rate limiting exists only for comments. No password reset, profile editing or image uploads yet.
+- Rate limiting exists only for comments. No password reset or image uploads yet
+  (avatars are links to images hosted elsewhere).
+- No follows or notifications yet.
 - The verification email links to the API, not a frontend page (see §5).
 - A local SQLite backend sends timestamps without a timezone suffix (see §2).
 - Refresh tokens are returned in JSON, not as an `HttpOnly` cookie (see §3).
