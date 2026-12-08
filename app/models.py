@@ -1,7 +1,8 @@
 """Database tables. Each class here becomes one table.
 
-Relationship: one User has many Posts. Each Post stores its author's id
+Relationships: one User has many Posts. Each Post stores its author's id
 (author_id) as a foreign key: a column that must match an id in users.
+A Comment belongs to one Post and one User, and may reply to another Comment.
 
 IDs are UUIDs (e.g. "3f2b8c1e-6a4d-4e0b-9a77-2c1d5e8f9b10") instead of
 1, 2, 3...:
@@ -16,8 +17,8 @@ that, use created_at.
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import DateTime, ForeignKey, String, Text, false
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy import DateTime, ForeignKey, Index, String, Text, false, func, select
+from sqlalchemy.orm import Mapped, aliased, column_property, mapped_column, relationship
 
 from app.database import Base
 
@@ -126,3 +127,76 @@ class RefreshToken(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     user: Mapped[User] = relationship(back_populates="refresh_tokens")
+
+
+class Comment(Base):
+    """A comment on a post, or a reply to a comment.
+
+    Only ONE level of replies (like YouTube): a comment with parent_id=NULL
+    is "top-level"; a reply's parent_id is always a top-level comment. Replying
+    to a reply attaches the new reply to that same top-level comment (the
+    endpoint does this), so the tree never gets deeper than two levels.
+
+    Foreign keys use ondelete="CASCADE": when a post (or user, or top-level
+    comment) is deleted, the DATABASE deletes the comments that belong to it.
+    """
+
+    __tablename__ = "comments"
+    # Loading "the comments of post X, oldest first" is the common query; this
+    # index lets the database jump straight to them in order.
+    __table_args__ = (Index("ix_comments_post_id_created_at", "post_id", "created_at"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    post_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("posts.id", ondelete="CASCADE"))
+    author_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    # NULL = top-level comment; otherwise the top-level comment this replies to.
+    parent_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("comments.id", ondelete="CASCADE"), index=True
+    )
+    content: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    # Set when the author edits the text; NULL = never edited.
+    edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # "Soft delete": set instead of removing the row when the comment still
+    # has replies, so the replies keep their place in the thread. The API
+    # then shows it as deleted, without its text or author.
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    author: Mapped[User] = relationship()
+    post: Mapped[Post] = relationship()
+
+    @property
+    def deleted(self) -> bool:
+        return self.deleted_at is not None
+
+    @property
+    def edited(self) -> bool:
+        return self.edited_at is not None
+
+
+# ---------- Counts, computed by the database ----------
+# column_property adds a read-only attribute that is calculated INSIDE the
+# SELECT that loads the row (a "correlated subquery"). Loading a page of 10
+# posts is still ONE query, not 1 + 10 separate COUNT queries.
+# They're defined down here because they need both classes to exist.
+
+# post.comment_count: comments + replies on the post, not counting deleted ones.
+Post.comment_count = column_property(
+    select(func.count(Comment.id))
+    .where(Comment.post_id == Post.id, Comment.deleted_at.is_(None))
+    .correlate_except(Comment)
+    .scalar_subquery()
+)
+
+# comment.reply_count: replies under a top-level comment (always 0 for a
+# reply). "Reply" is a second name for the comments table, because the query
+# compares comments with OTHER comments in the same table.
+_Reply = aliased(Comment)
+Comment.reply_count = column_property(
+    select(func.count(_Reply.id))
+    .where(_Reply.parent_id == Comment.id, _Reply.deleted_at.is_(None))
+    .correlate_except(_Reply)
+    .scalar_subquery()
+)

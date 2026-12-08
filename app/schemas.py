@@ -8,7 +8,7 @@ validate input before it ever reaches the database.
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 
 # ---------- Users ----------
 
@@ -108,9 +108,60 @@ class PostRead(PostBase):
     created_at: datetime
     updated_at: datetime
     author: AuthorRead  # nested object, e.g. {"id": 1, "username": "alice"}
+    comment_count: int = 0  # comments + replies, not counting deleted ones
 
     # Lets Pydantic read values straight from a SQLAlchemy object.
     model_config = ConfigDict(from_attributes=True)
+
+
+# ---------- Comments ----------
+
+COMMENT_MAX_LENGTH = 2000
+
+
+class CommentCreate(BaseModel):
+    """Body for POST /posts/{post_id}/comments."""
+
+    content: str = Field(min_length=1, max_length=COMMENT_MAX_LENGTH)
+    # Leave out (or null) for a new top-level comment. To reply, send the id
+    # of the comment you're replying to.
+    parent_id: uuid.UUID | None = None
+
+
+class CommentUpdate(BaseModel):
+    """Body for PATCH /comments/{id}. Only the text can change."""
+
+    content: str = Field(min_length=1, max_length=COMMENT_MAX_LENGTH)
+
+
+class CommentRead(BaseModel):
+    """What the API returns for a comment.
+
+    A deleted comment that still has replies is returned with
+    deleted=true and content/author set to null, so the frontend can show
+    "[deleted]" with the replies still underneath.
+    """
+
+    id: uuid.UUID
+    post_id: uuid.UUID
+    parent_id: uuid.UUID | None  # null = top-level comment
+    content: str | None
+    author: AuthorRead | None
+    created_at: datetime
+    edited: bool  # show "(edited)" next to the comment
+    deleted: bool
+    reply_count: int  # replies under this comment; always 0 for a reply
+
+    model_config = ConfigDict(from_attributes=True)
+
+    @model_validator(mode="after")
+    def hide_deleted(self) -> "CommentRead":
+        # The text stays out of the API once deleted, even though the row
+        # (and its replies) are kept.
+        if self.deleted:
+            self.content = None
+            self.author = None
+        return self
 
 
 # ---------- Pagination ----------

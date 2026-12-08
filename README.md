@@ -107,6 +107,11 @@ relative to `/api/v1`.
 | POST | `/posts` | ✅ | You become the author; slug is generated from the title |
 | PATCH | `/posts/{id}` | ✅ author | Send only the fields to change |
 | DELETE | `/posts/{id}` | ✅ author | Returns 200 with `"data": null` |
+| GET | `/posts/{post_id}/comments` | — | Top-level comments, oldest first, each with `reply_count` (paginated) |
+| GET | `/comments/{id}/replies` | — | Replies to one comment, oldest first (paginated) |
+| POST | `/posts/{post_id}/comments` | ✅ verified | JSON: `content`, optional `parent_id` to reply |
+| PATCH | `/comments/{id}` | ✅ comment author | JSON: `content` |
+| DELETE | `/comments/{id}` | ✅ comment or post author | Soft-deletes if it has replies |
 
 **Versioning:** breaking changes (renaming or removing a field, changing a
 response shape) go into a new version, `/api/v2`, while `/api/v1` keeps
@@ -145,13 +150,24 @@ List endpoints put a page inside `data`:
 
 `message` is for people; `code` is for code to check. Codes: `bad_request`,
 `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`,
-`validation_error`, `internal_error`. `details` is empty except for validation
+`validation_error`, `too_many_requests`, `internal_error`. `details` is empty except for validation
 errors. In endpoints, just `raise HTTPException(...)` as usual; the handlers
 reshape it.
 
 **Slugs:** generated from the title (`"Hello, World!"` → `hello-world`,
 duplicates become `hello-world-2`). Renaming a *draft* updates its slug;
 once *published*, the slug never changes, so shared links keep working.
+
+**Comments:**
+- **Where:** only on published posts. Drafts and missing posts give 404.
+- **Who can write:** only users with a verified email. Unverified users get 403.
+- **Replies:** one level deep. Replying to a reply attaches to the same top-level comment.
+- **Deleting:** a comment with replies is *soft-deleted*. It stays as
+  `{"deleted": true, "content": null, "author": null}` so its replies keep
+  their place, and its text is wiped from the database.
+- **Flood limit:** 5 comments per user per minute. Over that, the API returns 429 with
+  `Retry-After: 60`. Change it with `COMMENTS_PER_MINUTE`.
+- **Counts:** posts include `comment_count`, which counts comments plus replies, not deleted ones.
 
 ## Login and tokens
 

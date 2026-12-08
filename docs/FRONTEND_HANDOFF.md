@@ -1,7 +1,7 @@
 # Frontend handoff: React app for the Blog API
 
-Everything a React frontend needs to know about this backend, as of the
-`Initial Commit` (60d507d) on `main` / `dev` / `feature/comment`.
+Everything a React frontend needs to know about this backend, as of branch
+`feature/comment`: auth, posts, comments, CORS and PostgreSQL in production.
 
 The backend's own docs are the source of truth when in doubt:
 - Interactive docs: http://127.0.0.1:8000/docs
@@ -18,8 +18,16 @@ The backend lives in the repo root (`app/`, `alembic/`, `tests/`). From there:
 source .venv/bin/activate
 alembic upgrade head          # first time, and after new migrations
 fastapi dev app/main.py       # serves http://127.0.0.1:8000, reloads on save
-pytest                        # 108 tests, all passing at handoff
+pytest                        # 146 tests, all passing at handoff
 ```
+
+**Locally vs deployed:**
+
+| | Local | Deployed (Render) |
+|---|---|---|
+| Database | SQLite file `blog.db` | PostgreSQL (`DATABASE_URL`) |
+| Migrations | run `alembic upgrade head` yourself | run automatically on every deploy |
+| Frontend origin allowed by CORS | whatever `CORS_ORIGINS` in `.env` lists | `https://blogsite-fe.onrender.com` (set in Render's environment) |
 
 `.env`, `.venv/` and `blog.db` are git-ignored, so they exist only in the main
 checkout (`/Users/samirkhadka/Development/Python/blog`), not in fresh clones
@@ -40,13 +48,38 @@ in that output.
 - `GET /api` returns the available versions: `{"versions": ["v1"], "current": "v1"}`.
 - Requests with a body send **JSON** (`Content-Type: application/json`), including login.
 
-### CORS: there is none (yet)
+### Configure the API base URL
 
-The backend has **no CORS middleware**. A page on `http://localhost:5173`
-calling `http://127.0.0.1:8000` directly will be blocked by the browser.
+Don't hard-code the backend address. Read it from a Vite env variable, and
+build every request URL from it:
 
-**Recommended for development: a Vite dev-server proxy**, so the browser only
-ever talks to the Vite origin and CORS never comes up:
+```ts
+// .env.development:  VITE_API_URL=http://127.0.0.1:8000
+// .env.production:   VITE_API_URL=https://<your-backend>.onrender.com
+const API = `${import.meta.env.VITE_API_URL}/api/v1`;
+```
+
+### CORS
+
+The backend allows cross-origin requests **only from the origins listed in
+its `CORS_ORIGINS` setting** (comma-separated, e.g.
+`CORS_ORIGINS=http://localhost:5173,https://blogsite-fe.onrender.com`). What
+it allows:
+
+- **Methods:** `GET`, `POST`, `PATCH`, `DELETE`, `OPTIONS`
+- **Request headers:** `Authorization`, `Content-Type`
+- **No credentials (cookies).** Tokens go in the `Authorization` header, so
+  don't set `credentials: "include"` on `fetch` (or `withCredentials` in axios);
+  the browser would then reject the response.
+
+Error responses, including 500s, also carry the CORS headers. So a **"CORS
+error" in the console usually means the origin isn't in `CORS_ORIGINS`**.
+Check that it matches exactly: scheme, host and port, with no trailing `/`.
+It doesn't mean the request failed on the server.
+
+**Local development:** either add `http://localhost:5173` to `CORS_ORIGINS`
+in the backend's `.env` and restart it, or skip CORS entirely with a Vite
+proxy (then set `VITE_API_URL` to an empty string and call relative URLs):
 
 ```ts
 // vite.config.ts
@@ -55,10 +88,8 @@ server: {
 },
 ```
 
-The frontend then calls relative URLs (`/api/v1/posts`). In production, serve
-the frontend and API from the same domain (a reverse proxy routes `/api` to
-FastAPI), or add `CORSMiddleware` to `app/main.py` with an explicit list of
-allowed origins (never `"*"` together with credentials).
+**New deployed frontend URL** (e.g. a custom domain)? Add it to
+`CORS_ORIGINS` in the backend service's Environment on Render and redeploy.
 
 ### Every response has one of two shapes
 
@@ -106,16 +137,19 @@ throw an error object carrying `status`, `message`, `code` and `details`.
 | 404 | Not found, **including drafts you don't own** | Show a not-found page |
 | 409 | Conflict (username/email taken, already verified) | Show `message` on the form |
 | 422 | Validation error | Show `details` next to the fields |
+| 429 | Too many requests (commenting faster than 5/minute) | Show `message`; retry after `Retry-After` seconds |
 | 500 | Server bug | Generic "something went wrong" |
 
 ### Data conventions
 
 - **IDs are UUID strings** (e.g. `"3f2b8c1e-6a4d-4e0b-9a77-2c1d5e8f9b10"`). Don't parse them as numbers.
-- **Timestamps** are ISO 8601 in **UTC**, but with SQLite they come back
-  **without a timezone suffix** (`"2026-12-03T05:56:38.283349"`). `new Date(str)`
-  would read that as local time. Treat it as UTC: append `"Z"` if no
-  offset is present, then format for the user's locale.
-- Text fields (post title/content) are **plain text**. Render them as text,
+- **Timestamps** are ISO 8601 in **UTC**. The deployed API (PostgreSQL) marks
+  them as UTC (`"2026-12-03T05:56:38.283349Z"`), but a local backend on
+  SQLite sends them **without a suffix** (`"2026-12-03T05:56:38.283349"`),
+  which `new Date(str)` would read as local time. Handle both with one helper:
+  append `"Z"` when there's no `Z` or `+hh:mm` offset, then format for the
+  user's locale.
+- Text fields (post title/content, comment content) are **plain text**. Render them as text,
   never with `dangerouslySetInnerHTML`. Preserve line breaks with CSS
   (`white-space: pre-wrap`). If Markdown is wanted later, it must be sanitised.
 
@@ -220,6 +254,29 @@ All paths below are relative to `/api/v1`. 🔒 = needs `Authorization: Bearer`.
 a post is a draft and freeze once it's published, so after editing a draft's
 title, re-read `slug` from the response before navigating.
 
+### Comments
+
+| Method | Path | Auth | Notes |
+|---|---|---|---|
+| GET | `/posts/{post_id}/comments?skip=&limit=` | — | Top-level comments, **oldest first**. `Page<CommentRead>` |
+| GET | `/comments/{comment_id}/replies?skip=&limit=` | — | Replies to a top-level comment, oldest first. `Page<CommentRead>` |
+| POST | `/posts/{post_id}/comments` | 🔒 verified | `{content, parent_id?}`, 201. 403 if the email isn't verified; 429 if over 5/minute |
+| PATCH | `/comments/{comment_id}` | 🔒 comment author | `{content}`. Sets `edited: true` |
+| DELETE | `/comments/{comment_id}` | 🔒 comment author **or post author** | 200, `data: null` |
+
+- **Posts are addressed by `id`** here (not slug); you have it from `PostRead`.
+- **Only published posts** have comments; drafts and unknown ids return 404.
+- **Replies are one level deep.** To reply to a reply, send its id as
+  `parent_id`; the server attaches the new reply to the top-level comment.
+  Show replies collapsed with "View N replies" (`reply_count`) and load them
+  from `/comments/{id}/replies`.
+- **Deleted comments with replies** come back as `deleted: true`,
+  `content: null`, `author: null`. Render "[deleted]" and keep the replies.
+- Show "(edited)" when `edited` is true. Show the reply/comment box only when
+  logged in **and** `is_verified`; otherwise prompt to verify.
+- After posting or deleting, refetch the list (or adjust it locally) and the
+  post's `comment_count`.
+
 ### Pagination
 
 `skip` (≥ 0, default 0) and `limit` (1–100, default 10). Responses:
@@ -240,6 +297,15 @@ type AuthorRead = { id: string; username: string };          // public: no email
 type PostRead = {
   id: string; slug: string; title: string; content: string; is_published: boolean;
   created_at: string; updated_at: string; author: AuthorRead;
+  comment_count: number;   // comments + replies, excluding deleted
+};
+type CommentRead = {
+  id: string; post_id: string;
+  parent_id: string | null;      // null = top-level
+  content: string | null;        // null when deleted
+  author: AuthorRead | null;     // null when deleted
+  created_at: string; edited: boolean; deleted: boolean;
+  reply_count: number;           // always 0 for replies
 };
 type Page<T> = { items: T[]; total: number; skip: number; limit: number };
 type Token = { access_token: string; refresh_token: string; token_type: "bearer"; expires_in: number };
@@ -258,6 +324,7 @@ These can also be generated from the spec instead of written by hand:
 | username / password (login) | non-empty |
 | post title | 1–200 chars |
 | post content | non-empty |
+| comment content | 1–2000 chars |
 
 ---
 
@@ -278,7 +345,8 @@ Global UI: header with login state; "verify your email" banner when
 `is_verified` is false; protected routes redirect to `/login` and return after login.
 
 **Verification link caveat:** the email link currently points at the **API**
-(`http://127.0.0.1:8000/api/v1/auth/verify-email?token=…`), which shows JSON.
+(`{APP_BASE_URL}/api/v1/auth/verify-email?token=…`, e.g.
+`http://127.0.0.1:8000/...` locally), which shows JSON.
 Once the frontend has a `/verify-email` page, change the backend to point the
 email link at the frontend instead (the link is built in `app/mailer.py` from
 `APP_BASE_URL` + `API_V1_PATH`; it would need a separate `FRONTEND_URL` setting).
@@ -287,16 +355,11 @@ email link at the frontend instead (the link is built in `app/mailer.py` from
 
 ## 6. Known gaps / coming soon
 
-- **No CORS.** Use the Vite proxy (§2) in development.
-- **Comments are not built yet.** They're planned on branch `feature/comment`:
-  one level of replies, endpoints like `GET/POST /posts/{post_id}/comments`,
-  `GET /comments/{id}/replies`, `PATCH/DELETE /comments/{id}`, writing limited
-  to verified users, soft-deleted comments returned with `content: null,
-  deleted: true`, and `comment_count` on posts. Don't build against this until
-  it exists; keep the post page ready for a comments section.
-- Unverified users can currently do everything verified users can.
-- No rate limiting, no password reset, no profile editing, no image uploads yet.
-- Timestamps lack a timezone suffix (see §2).
+- Unverified users can do everything verified users can, **except comment**.
+- Rate limiting exists only for comments. No password reset, profile editing or image uploads yet.
+- The verification email links to the API, not a frontend page (see §5).
+- A local SQLite backend sends timestamps without a timezone suffix (see §2).
+- Refresh tokens are returned in JSON, not as an `HttpOnly` cookie (see §3).
 
 ---
 

@@ -97,6 +97,9 @@ class Settings(BaseSettings):
     smtp_starttls: bool = False  # encrypt the connection; True for real providers
     email_verification_expire_hours: int = 24
 
+    # Flood protection: at most this many comments per user per minute.
+    comments_per_minute: int = 5
+
     model_config = SettingsConfigDict(env_file=".env")
 
 

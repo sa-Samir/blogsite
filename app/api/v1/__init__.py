@@ -6,7 +6,7 @@ Paths in this package's comments (e.g. "POST /auth/login") are relative to
 
 from fastapi import APIRouter
 
-from app.api.v1 import auth, posts, users
+from app.api.v1 import auth, comments, posts, users
 
 PREFIX = "/v1"
 
@@ -14,3 +14,4 @@ router = APIRouter(prefix=PREFIX)
 router.include_router(auth.router)
 router.include_router(users.router)
 router.include_router(posts.router)
+router.include_router(comments.router)
